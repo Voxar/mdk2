@@ -679,13 +679,14 @@ public partial class SymbolRenamer : IDocumentProcessor
         }
 
         SemanticModel? _pinnedModel;
-        HashSet<ISymbol>? _pinnedByPreservedOverride;
+        HashSet<ISymbol>? _pinnedMembers;
 
         /// <summary>
         ///     Determines whether the given symbol belongs to an override or interface implementation family which
-        ///     contains a preserved member. Every member of such a family carries the same name, and the preserved
-        ///     one cannot change, so none of them can be renamed: an override would override nothing (CS0115) and an
-        ///     implementation would no longer implement its interface member (CS0535).
+        ///     contains a member that keeps its name: a preserved member, or one C# calls by name without a name in the
+        ///     code. Every member of such a family carries the same name, and that one cannot change, so none of them
+        ///     can be renamed: an override would override nothing (CS0115) and an implementation would no longer
+        ///     implement its interface member (CS0535).
         /// </summary>
         /// <remarks>
         ///     <see cref="IsOverriddenSymbolPreserved{T}" /> only looks from a symbol up to what it overrides.
@@ -695,34 +696,41 @@ public partial class SymbolRenamer : IDocumentProcessor
         /// <param name="symbol"></param>
         /// <param name="semanticModel"></param>
         /// <returns></returns>
-        protected bool IsOverridingSymbolPreserved(ISymbol symbol, SemanticModel semanticModel)
+        protected bool IsPinned(ISymbol symbol, SemanticModel semanticModel)
         {
             if (!ReferenceEquals(_pinnedModel, semanticModel))
             {
-                _pinnedByPreservedOverride = CollectPinnedByPreservedOverride(semanticModel);
+                _pinnedMembers = CollectPinnedMembers(semanticModel);
                 _pinnedModel = semanticModel;
             }
 
-            return _pinnedByPreservedOverride!.Contains(symbol.OriginalDefinition);
+            return _pinnedMembers!.Contains(symbol.OriginalDefinition);
         }
 
         /// <summary>
-        ///     Collects every member which has to keep its name because a preserved member shares its override or
-        ///     interface implementation family.
+        ///     Collects every member which has to keep its name: the members C# calls by name without a name in the
+        ///     code, and every member sharing an override or interface implementation family with one of those or with a
+        ///     preserved member.
         /// </summary>
         /// <param name="semanticModel"></param>
         /// <returns></returns>
-        static HashSet<ISymbol> CollectPinnedByPreservedOverride(SemanticModel semanticModel)
+        static HashSet<ISymbol> CollectPinnedMembers(SemanticModel semanticModel)
         {
             var pinned = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
             var root = semanticModel.SyntaxTree.GetRoot();
-            // Without a single preserved declaration nothing can be pinned, and resolving the interfaces below is
+            var queue = new Queue<ISymbol>();
+            foreach (var nameBound in CollectNameBoundMembers(semanticModel, root))
+            {
+                if (pinned.Add(nameBound))
+                    queue.Enqueue(nameBound);
+            }
+
+            // Without a single member that keeps its name nothing can be pinned, and resolving the interfaces below is
             // not free.
-            if (!root.DescendantNodes().Any(node => node.ShouldBePreserved()))
+            if (pinned.Count == 0 && !root.DescendantNodes().Any(node => node.ShouldBePreserved()))
                 return pinned;
 
             var family = new Dictionary<ISymbol, List<ISymbol>>(SymbolEqualityComparer.Default);
-            var queue = new Queue<ISymbol>();
 
             foreach (var node in root.DescendantNodes())
             {
@@ -793,6 +801,58 @@ public partial class SymbolRenamer : IDocumentProcessor
         }
 
         /// <summary>
+        ///     The script's own members that C# finds by name rather than through a name in the code: the enumerator
+        ///     pattern of <c>foreach</c>, <c>Add</c> of a collection initializer, the methods of query syntax and the
+        ///     awaiter pattern of <c>await</c>. Renaming one of them breaks the code that uses it, or makes it fall back
+        ///     to another member.
+        /// </summary>
+        static IEnumerable<ISymbol> CollectNameBoundMembers(SemanticModel semanticModel, SyntaxNode root)
+        {
+            foreach (var node in root.DescendantNodes())
+            {
+                switch (node)
+                {
+                    case CommonForEachStatementSyntax forEach:
+                        var forEachInfo = semanticModel.GetForEachStatementInfo(forEach);
+                        foreach (var symbol in new ISymbol?[] { forEachInfo.GetEnumeratorMethod, forEachInfo.MoveNextMethod, forEachInfo.CurrentProperty, forEachInfo.DisposeMethod })
+                            if (InScript(symbol) is { } member)
+                                yield return member;
+                        break;
+                    case InitializerExpressionSyntax initializer when initializer.IsKind(SyntaxKind.CollectionInitializerExpression):
+                        foreach (var element in initializer.Expressions)
+                            if (InScript(semanticModel.GetCollectionInitializerSymbolInfo(element).Symbol) is { } member)
+                                yield return member;
+                        break;
+                    case QueryClauseSyntax clause:
+                        var clauseInfo = semanticModel.GetQueryClauseInfo(clause);
+                        if (InScript(clauseInfo.CastInfo.Symbol) is { } cast)
+                            yield return cast;
+                        if (InScript(clauseInfo.OperationInfo.Symbol) is { } operation)
+                            yield return operation;
+                        break;
+                    case SelectOrGroupClauseSyntax or OrderingSyntax:
+                        if (InScript(semanticModel.GetSymbolInfo(node).Symbol) is { } queryMethod)
+                            yield return queryMethod;
+                        break;
+                    case AwaitExpressionSyntax awaitExpression:
+                        var awaitInfo = semanticModel.GetAwaitExpressionInfo(awaitExpression);
+                        foreach (var symbol in new ISymbol?[] { awaitInfo.GetAwaiterMethod, awaitInfo.IsCompletedProperty, awaitInfo.GetResultMethod })
+                            if (InScript(symbol) is { } member)
+                                yield return member;
+                        break;
+                }
+            }
+
+            static ISymbol? InScript(ISymbol? symbol)
+            {
+                if (symbol is IMethodSymbol { ReducedFrom: { } extension })
+                    symbol = extension;
+                symbol = symbol?.OriginalDefinition;
+                return symbol is { DeclaringSyntaxReferences.Length: > 0 } ? symbol : null;
+            }
+        }
+
+        /// <summary>
         ///     Returns the member the given symbol overrides, if it is an override.
         /// </summary>
         /// <param name="symbol"></param>
@@ -838,7 +898,7 @@ public partial class SymbolRenamer : IDocumentProcessor
                     return;
                 if (IsOverriddenSymbolPreserved(symbol))
                     return;
-                if (IsOverridingSymbolPreserved(symbol, _semanticModel))
+                if (IsPinned(symbol, _semanticModel))
                     return;
                 if (IsReferencedSymbolPreserved(symbol))
                     return;

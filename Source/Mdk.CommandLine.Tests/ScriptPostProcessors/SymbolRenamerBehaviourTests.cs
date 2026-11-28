@@ -19,7 +19,31 @@ public class SymbolRenamerBehaviourTests
 
     const string Helpers =
         """
-            static string Helper() { return "h"; }
+            public class Walk { public WalkStep GetEnumerator() { return new WalkStep(); } }
+        public class WalkStep { int n; public bool MoveNext() { return n++ < 2; } public int Current { get { return n; } } }
+        public class WalkBase { public virtual WalkStep GetEnumerator() { return new WalkStep(); } }
+        public class WalkMore : WalkBase { public override WalkStep GetEnumerator() { var s = new WalkStep(); s.MoveNext(); return s; } }
+        public class Bag : System.Collections.IEnumerable
+        {
+            public string Items = "";
+            public void Add(int x) { Items += x; }
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() { return null; }
+        }
+        public class Box
+        {
+            public int V;
+            public Box Where(System.Func<int, bool> f) { return f(V) ? this : new Box { V = -1 }; }
+            public Box Select(System.Func<int, int> f) { return new Box { V = f(V) }; }
+        }
+        public class Later { public LaterAwaiter GetAwaiter() { return new LaterAwaiter(); } }
+        public class LaterAwaiter : System.Runtime.CompilerServices.INotifyCompletion
+        {
+            public bool IsCompleted { get { return true; } }
+            public string GetResult() { return "w"; }
+            public void OnCompleted(System.Action continuation) { continuation(); }
+        }
+        static async System.Threading.Tasks.Task<string> AwaitLater() { return await new Program.Later(); }
+        static string Helper() { return "h"; }
             static void SetOut(out object o) { o = 7; }
             static Program.RBase MakeR() { return new Program.RDerived(); }
             static Program.Item MakeItem() { return new Program.Item(); }
@@ -154,6 +178,12 @@ public class SymbolRenamerBehaviourTests
         ("var: as cast", "System.Object a = new System.Text.StringBuilder(\"q\"); var b = a as System.Text.StringBuilder; r += b;"),
         ("var: GetType", "System.Object a = \"x\"; r += a.GetType().Name;"),
         ("keep: increment long", "System.Int64 a = 2147483647; a++; r += a;"),
+        ("foreach finds GetEnumerator by name", "foreach (var x in new Program.Odd()) r += x;"),
+        ("foreach finds MoveNext and Current by name", "foreach (var x in new Program.Walk()) r += x;"),
+        ("foreach finds an override of GetEnumerator by name", "foreach (var x in new Program.WalkMore()) r += x;"),
+        ("collection initializer finds Add by name", "var b = new Program.Bag { 1, 2 }; r += b.Items;"),
+        ("await finds GetAwaiter, IsCompleted and GetResult by name", "r += Program.AwaitLater().Result;"),
+        ("query syntax finds Where and Select by name", "var q = from x in new Program.Box { V = 3 } where x > 1 select x * 2; r += q.V;"),
     ];
 
     static IEnumerable<TestCaseData> CaseData() => Cases.Select(c => new TestCaseData(c.Body).SetArgDisplayNames(c.Label));
