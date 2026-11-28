@@ -34,7 +34,7 @@ public partial class SymbolRenamer : IDocumentProcessor
         var syntaxRoot = await document.GetSyntaxRootAsync() ?? throw new InvalidOperationException("Failed to get syntax root.");
         var identifierRewriter = new NodeIdentifierRewriter();
         syntaxRoot = identifierRewriter.Visit(syntaxRoot) ?? throw new InvalidOperationException("Failed to identify nodes.");
-        document = document.WithSyntaxRoot(syntaxRoot);
+        document = await ShortenLocalTypesAsync(document.WithSyntaxRoot(syntaxRoot));
         var semanticModel = await document.GetSemanticModelAsync() ?? throw new InvalidOperationException("Failed to get semantic model.");
         syntaxRoot = await document.GetSyntaxRootAsync() ?? throw new InvalidOperationException("Failed to get syntax root.");
 
@@ -233,29 +233,6 @@ public partial class SymbolRenamer : IDocumentProcessor
             if (shouldBePreserved)
                 newIdentifier = newIdentifier.WithAdditionalAnnotations(new SyntaxAnnotation("MDK", "preserve"));
             return newNode.WithIdentifier(newIdentifier);
-        }
-
-        public override SyntaxNode VisitVariableDeclaration(VariableDeclarationSyntax node)
-        {
-            var newNode = (VariableDeclarationSyntax?)base.VisitVariableDeclaration(node);
-            var shouldBePreserved = newNode!.ShouldBePreserved();
-            
-            // If the type is a qualified name (containing a dot) replace it with a `var` type
-            // as it's likely to be either as short, or shorter than the original type name.
-            if (newNode?.Type is QualifiedNameSyntax qualifiedName)
-            {
-                if (IsVarAllowedFor(qualifiedName))
-                {
-                    var varType = SyntaxFactory.IdentifierName("var")
-                        .WithLeadingTrivia(qualifiedName.GetLeadingTrivia())
-                        .WithTrailingTrivia(qualifiedName.GetTrailingTrivia());
-                    if (shouldBePreserved)
-                        varType = varType.WithAdditionalAnnotations(new SyntaxAnnotation("MDK", "preserve"));
-                    return newNode.WithType(varType);
-                }
-            }
-
-            return newNode!;
         }
 
         public override SyntaxNode? VisitVariableDeclarator(VariableDeclaratorSyntax node)
@@ -534,69 +511,6 @@ public partial class SymbolRenamer : IDocumentProcessor
             return newNode.WithIdentifier(newIdentifier);
         }
 
-        public override SyntaxNode? VisitQualifiedName(QualifiedNameSyntax node)
-        {
-            var shouldBePreserved = node!.ShouldBePreserved();
-            if (IsVarAllowedFor(node))
-            {
-                var varNode = SyntaxFactory.IdentifierName("var")
-                    .WithLeadingTrivia(node.GetLeadingTrivia())
-                    .WithTrailingTrivia(node.GetTrailingTrivia());
-                if (shouldBePreserved)
-                    varNode = varNode.WithAdditionalAnnotations(new SyntaxAnnotation("MDK", "preserve"));
-                return varNode;
-            }
-            
-            return base.VisitQualifiedName(node);
-        }
-
-    private static bool IsVarAllowedFor(QualifiedNameSyntax node)
-    {
-        var parent = node.Parent;
-
-        switch (parent)
-        {
-            case VariableDeclarationSyntax variableDeclaration:
-                switch (variableDeclaration.Parent)
-                {
-                    case LocalDeclarationStatementSyntax:
-                    {
-                        foreach (var variable in variableDeclaration.Variables)
-                        {
-                            if (variable.Initializer == null)
-                                return false;
-                        }
-                        return true;
-                    }
-                    case ForStatementSyntax:
-                    {
-                        foreach (var variable in variableDeclaration.Variables)
-                        {
-                            if (variable.Initializer == null)
-                                return false;
-                        }
-                        return true;
-                    }
-                }
-                break;
-            
-            case ForEachStatementSyntax or ForEachVariableStatementSyntax:
-                return true;
-            
-            case UsingStatementSyntax { Declaration: not null } usingStatement:
-            {
-                foreach (var variable in usingStatement.Declaration.Variables)
-                {
-                    if (variable.Initializer == null)
-                        return false;
-                }
-                return true;
-            }
-        }
-
-        return false;
-    }
-    
         // bool TryProcessType(TypeSyntax type, bool canUseVar, out TypeSyntax final)
         // {
         //     if (type is QualifiedNameSyntax qualifiedName)

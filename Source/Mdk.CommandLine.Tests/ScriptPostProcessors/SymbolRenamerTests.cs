@@ -747,6 +747,169 @@ public class SymbolRenamerTests : DocumentProcessorTests<SymbolRenamer>
         Assert.That(classNames, Is.Unique);
     }
 
+    // var infers the declared type
+    [TestCase("System.Text.StringBuilder a = new System.Text.StringBuilder();", "var")]
+    [TestCase("for (System.Text.StringBuilder a = new System.Text.StringBuilder(); a != null; a = null) { }", "var")]
+    [TestCase("foreach (System.Text.StringBuilder a in new System.Text.StringBuilder[0]) { }", "var")]
+    [TestCase("using (System.IO.MemoryStream a = new System.IO.MemoryStream()) { }", "var")]
+    // var infers another type, but every use binds to the same members
+    [TestCase("System.Object a = 1;", "var")]
+    [TestCase("System.IDisposable a = new System.IO.MemoryStream(); a.Dispose();", "var")]
+    // An item can be a subclass that re-implements IDisposable, so the interface call stays
+    [TestCase("foreach (System.IDisposable a in new System.IO.MemoryStream[0]) { a.Dispose(); }", "System.IDisposable")]
+    [TestCase("System.Object a = new System.Text.StringBuilder(); var b = a.ToString();", "var")]
+    [TestCase("System.Collections.Generic.ICollection<int> a = new System.Collections.Generic.List<int>(); a.Add(1);", "var")]
+    [TestCase("System.IDisposable a = new System.IO.MemoryStream(); var b = a; b.Dispose();", "var")]
+    [TestCase("System.Collections.Generic.IEnumerable<int> a = new System.Collections.Generic.List<int> { 1 }; foreach (var x in a) { var y = x; }", "var")]
+    [TestCase("System.Collections.Generic.IEnumerable<int> a = new int[] { 1 }; foreach (var x in a) { var y = x; }", "var")]
+    [TestCase("System.Collections.Generic.IEnumerable<string> a = new System.Collections.Generic.Dictionary<string, int>().Keys; foreach (var x in a) { var y = x; }", "var")]
+    [TestCase("System.Object a = 5; var s = string.Format(\"{0}\", a);", "var")]
+    [TestCase("System.Object a = 5; var s = new System.Text.StringBuilder().Append(a);", "var")]
+    [TestCase("System.Object a = \"x\"; var s = \"v\" + a;", "var")]
+    [TestCase("System.Object a = 1; var s = \"\"; s += a;", "var")]
+    [TestCase("System.Collections.IEnumerable a = new System.Collections.Generic.List<int> { 5 }; var s = \"\"; foreach (var x in a) s += x;", "var")]
+    [TestCase("System.Object a = \"x\"; var b = a.Equals(\"x\");", "var")]
+    [TestCase("System.Object a = 5; var b = a.Equals(5);", "var")]
+    [TestCase("System.IComparable a = 5; var b = a.CompareTo(3);", "var")]
+    [TestCase("System.Object a = 5; var s = \"v\" + a;", "var")]
+    // var does not compile
+    [TestCase("const System.Globalization.NumberStyles a = System.Globalization.NumberStyles.Float;", "System.Globalization.NumberStyles")]
+    [TestCase("System.Text.StringBuilder a = new System.Text.StringBuilder(), b = a;", "System.Text.StringBuilder")]
+    [TestCase("for (System.Text.StringBuilder a = null, b = a; a != b; a = null) { }", "System.Text.StringBuilder")]
+    [TestCase("System.Text.StringBuilder a = null;", "System.Text.StringBuilder")]
+    [TestCase("System.Action a = () => { };", "System.Action")]
+    // A kept type with a keyword is written as the keyword
+    [TestCase("const System.Int32 a = 1;", "int")]
+    [TestCase("System.Int32 a;", "int")]
+    [TestCase("System.String a = null, b = a;", "string")]
+    [TestCase("foreach (System.Object a in new System.Collections.Generic.List<int>()) { var b = object.ReferenceEquals(a, a); }", "object")]
+    [TestCase("System.Action a = Test;", "System.Action")]
+    [TestCase("System.Object a = 1; a = \"x\";", "object")]
+    [TestCase("foreach (System.Text.StringBuilder a in new object[0]) { a.Append(\"x\"); }", "System.Text.StringBuilder")]
+    // var compiles but changes what the script does
+    [TestCase("System.Object a = new string('x', 1); var b = a == \"x\";", "object")]
+    [TestCase("System.Int64 a = 2000000000; var b = a + a;", "long")]
+    [TestCase("System.Object a = 1; var b = object.ReferenceEquals(a, a);", "object")]
+    [TestCase("System.Object a = 1; var l = new System.Collections.Generic.List<object>(); l.Add(a); l.Add(a); var b = object.ReferenceEquals(l[0], l[1]);", "object")]
+    public async Task ProcessAsync_WhenALocalHasAQualifiedType_ItBecomesVarWhereVarKeepsTheScriptsMeaning(string statement, string expectedType)
+    {
+        var testCode =
+            $$"""
+            class Program
+            {
+                void Test()
+                {
+                    {{statement}}
+                }
+            }
+            """;
+
+        var resultRoot = await RenameAsync(testCode);
+        var declaredType = resultRoot.DescendantNodes()
+            .Select(n => n switch { VariableDeclarationSyntax d => d.Type, ForEachStatementSyntax f => f.Type, _ => null })
+            .First(t => t != null)!;
+
+        Assert.That(declaredType.ToString(), Is.EqualTo(expectedType));
+    }
+
+    [Test]
+    public async Task ProcessAsync_WhenOneVarChangesWhatTheNextLocalInfers_TheNextLocalIsJudgedOnTheChangedType()
+    {
+        // With a as var (string), b = a infers string, and b == "x" would become a value comparison.
+        const string testCode =
+            """
+            class Program
+            {
+                void Test()
+                {
+                    System.Object a = "x";
+                    System.Object b = a;
+                    var c = b == "x";
+                }
+            }
+            """;
+
+        var resultRoot = await RenameAsync(testCode);
+        var types = resultRoot.DescendantNodes().OfType<VariableDeclarationSyntax>().Select(d => d.Type.ToString()).ToArray();
+
+        Assert.That(types, Is.EqualTo(new[] { "var", "object", "var" }));
+    }
+
+    [Test]
+    public async Task ProcessAsync_WhenAQualifiedLocalTypeIsTheScriptsOwn_ItBecomesVarAndStillCompiles()
+    {
+        const string testCode =
+            """
+            class Program
+            {
+                void Test()
+                {
+                    Program.Item a = new Program.Item();
+                    Program.Item b = new Program.Special();
+                    b.Run();
+                }
+
+                public class Item
+                {
+                    public virtual void Run() { }
+                }
+
+                public class Special : Item
+                {
+                    public override void Run() { }
+                }
+            }
+            """;
+
+        var resultRoot = await RenameAsync(testCode);
+        var types = resultRoot.DescendantNodes().OfType<VariableDeclarationSyntax>().Select(d => d.Type.ToString()).ToArray();
+
+        Assert.That(types, Is.EqualTo(new[] { "var", "var" }));
+    }
+
+    [TestCase("Program.IR a = new Program.RBase(); var b = a.F();", "var")]
+    [TestCase("Program.IR a = new Program.RDerived(); var b = a.F();", "var")]
+    [TestCase("Program.IR a = new Program.RSealed(); var b = a.F();", "var")]
+    [TestCase("Program.IR a = MakeR(); var b = a.F();", "kept")]
+    [TestCase("Program.IR a = new Program.RBase(); a = MakeR(); var b = a.F();", "kept")]
+    [TestCase("foreach (Program.IR a in new Program.RBase[0]) { var b = a.F(); }", "kept")]
+    [TestCase("foreach (Program.IR a in new Program.RSealed[0]) { var b = a.F(); }", "var")]
+    [TestCase("Program.IE a = new Program.EImpl(); System.Action h = () => { }; a.E += h; a.E -= h;", "var")]
+    [TestCase("Program.IR a = new Program.RSealed(); System.Func<string> f = a.F;", "var")]
+    [TestCase("Program.IR a = MakeR(); System.Func<string> f = a.F;", "kept")]
+    public async Task ProcessAsync_WhenAnInterfaceCallWouldBecomeAClassCall_ItBecomesVarOnlyWhenTheObjectsExactTypeIsKnown(string statement, string expectedType)
+    {
+        // RDerived re-implements IR, so a call through IR on an RDerived reaches RDerived.F, while a call through RBase
+        // reaches RBase.F. var is only safe where the object can only be of the type var infers.
+        var testCode =
+            $$"""
+            class Program
+            {
+                void Test()
+                {
+                    {{statement}}
+                }
+
+                static Program.RBase MakeR() { return new Program.RDerived(); }
+
+                public interface IR { string F(); }
+                public class RBase : IR { public string F() { return "RB"; } }
+                public class RDerived : RBase, IR { public new string F() { return "RD"; } }
+                public sealed class RSealed : IR { public string F() { return "RS"; } }
+                public interface IE { event System.Action E; }
+                public class EImpl : IE { public event System.Action E; }
+            }
+            """;
+
+        var resultRoot = await RenameAsync(testCode);
+        var declaredType = resultRoot.DescendantNodes()
+            .Select(n => n switch { VariableDeclarationSyntax d => d.Type, ForEachStatementSyntax f => f.Type, _ => null })
+            .First(t => t != null)!;
+
+        // The kept type is renamed with the rest of the script, so only var or not is compared.
+        Assert.That(declaredType.ToString() == "var" ? "var" : "kept", Is.EqualTo(expectedType));
+    }
+
     static async Task<SyntaxNode> RenameAsync(string testCode)
     {
         var workspace = new AdhocWorkspace();
@@ -782,7 +945,7 @@ public class SymbolRenamerTests : DocumentProcessorTests<SymbolRenamer>
         .Split(Path.PathSeparator)
         .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path));
 
-    static PackContext CreateContext()
+    internal static PackContext CreateContext()
     {
         var parameters = new Parameters
         {
