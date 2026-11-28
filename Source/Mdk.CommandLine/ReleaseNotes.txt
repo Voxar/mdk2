@@ -1,4 +1,35 @@
-﻿v.2.2.11
+﻿v.2.3.2
+    - Scripts packed without minification no longer keep an extra level of indentation on every line. This happened when a line in the script started with a text string, such as a list of item names written one or more per line. (#198)
+
+v.2.3.1
+    - Packing no longer fails with "Stack empty", or quietly drops code, when an #if, #else or #endif line has a comment after it. Conditions using == or !=, true or false now work too, and #if true no longer removes its code.
+
+v.2.3.0
+    - MDK now works with the .NET 10 SDK. Projects build and pack on a machine that only has .NET 10 installed, including in Visual Studio 2026, and the .NET 9 SDK keeps working too. To use the .NET 10 SDK with an existing project, update its MDK packages to this version. (#185)
+    - MDK no longer carries its own copy of the MSBuild libraries, which had known security vulnerabilities. It uses the ones that come with your installed .NET SDK instead.
+    - On Linux, MDK now needs glibc 2.27 or newer (Ubuntu 18.04, Debian 10, RHEL 8 or later).
+    - The help for `mdk pack` now gives the minifier option as `-minify` and the comment-stripping level as `stripcomments`, which is what MDK accepts. It listed `-minifier` and `strip-comments`, which were rejected. The help now also lists every pack option, and which ones apply to scripts or to mods.
+    - An unknown minifier level on the command line now gives a clear error. It could crash, or quietly take the argument after it as the level.
+    - A dry run of a mod (`-dryrun`) no longer changes anything. It deleted stale files from the mod's output folder and rewrote the mod. A dry run of a script no longer creates an empty output folder, and neither one reports a deployment or notifies the Hub.
+    - The `-gamebin` option and the `game-bin` setting are retired. They never had any effect; MDK now says so when one is used. Set `binarypath` in mdk.local.ini to choose the game's bin folder.
+    - Packing a solution with several MDK projects now reports how many were packed, instead of a garbled message.
+
+v.2.2.14
+    - Packing is much faster on larger projects. Attribute trimming now finishes in a fraction of the time, and mod packing processes files parallel on all available CPU cores.
+    - Mod packing now includes scripts from a mixin installed as a NuGet package on a different drive from the project. They were left out of the mod while the pack still reported success. Scripts from a mixin's shared project outside the project, including one in the NuGet cache on the same drive, now pack under a folder named for the mixin.
+    - Mod packing now places content files from a mixin outside the project inside the mod. A file without a Link goes where it sits inside its mixin, a mixin on a different drive no longer fails the pack, and no content is copied outside the mod folder.
+
+v.2.2.13
+    - Minification now writes a member whose body is a single expression as an expression bodied member: a method or operator that only returns a value, a void method that only makes one call, and a property or indexer whose only accessor is a getter. Bodies holding a comment, a preprocessor directive or a preserved region are left as they are.
+    - Minification now removes a restricted accessor modifier (`private set`, `protected set`, and the like) from every property and indexer, including one that keeps its own `public`: the packed script has no outside consumer for that restriction to protect.
+    - Minification now removes the `public` modifier wherever the packed script does not need it: from types, which the rest of the script can still reach, and from members that are only used inside the type that declares them. Members the language or the game requires to be public - interface implementations, virtual, abstract and overriding members, and the Program constructor, Main and Save - keep it.
+    - Full minification no longer breaks inheritance that crosses a `#region mdk preserve` boundary. The preserved member kept its name while the member it overrode or implemented was renamed, as was any other override of that same base member, leaving the packed script unable to compile. Overrides, interface implementations (including ones satisfied by an inherited member) and events are all covered. (#182)
+    - Full minification no longer generates a short name that preserved code is already using, which could put two declarations with the same name into the packed script. (#182)
+
+v.2.2.12
+    - Mod packing no longer copies MDK's own configuration files (mdk.ini, mdk.local.ini) into the deployed mod. Publishing a mod no longer exposes the local paths kept in your mdk.local.ini.
+
+v.2.2.11
     - The <MdkInteractive> project property now takes effect again. Setting it to `no` in your project file or in Directory.Build.props disables Hub interaction, so building without the Hub installed no longer opens the "MDK Hub Not Found" page on every build. (#173)
     - MDK properties set in Directory.Build.props (build configuration, extra arguments, interactive mode) are no longer overwritten by the packager's own defaults, so they can be configured once for a whole solution. (#173)
 
